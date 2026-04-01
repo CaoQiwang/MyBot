@@ -10,9 +10,11 @@ from typing import Any, Awaitable, Callable
 from mybot.agent.context import ContextBuilder
 from mybot.agent.skills import BUILTIN_SKILLS_DIR
 from mybot.agent.tools.filesystem import EditFileTool, ListDirTool, ReadFileTool, WriteFileTool
+from mybot.agent.tools.message import MessageTool
 from mybot.agent.tools.registry import ToolRegistry
 from mybot.agent.tools.shell import ExecTool
-from mybot.agent.tools.paper_search import PaperSearchTool
+from mybot.agent.tools.arxiv import ArxivTool
+from mybot.agent.tools.pdf import PDFReaderTool
 from mybot.agent.tools.web import WebFetchTool, WebSearchTool
 from mybot.bus.events import InboundMessage, OutboundMessage
 from mybot.bus.queue import MessageBus
@@ -53,6 +55,9 @@ class AgentLoop:
         self.tools = ToolRegistry()
         self._running = False
         self._history: list[dict[str, Any]] = []
+        self.message_tool = MessageTool(
+            send_callback=self.bus.publish_outbound,
+        )
 
         self._register_default_tools()
 
@@ -95,7 +100,9 @@ class AgentLoop:
         )
         self.tools.register(WebSearchTool())
         self.tools.register(WebFetchTool())
-        self.tools.register(PaperSearchTool())
+        self.tools.register(ArxivTool())
+        self.tools.register(PDFReaderTool(workspace=str(self.workspace)))
+        self.tools.register(self.message_tool)
 
     async def _run_agent_loop(
         self,
@@ -176,6 +183,13 @@ class AgentLoop:
         on_progress: Callable[[str], Awaitable[None]] | None = None,
     ) -> OutboundMessage | None:
         """Process a single inbound message and return the response."""
+        self.message_tool.set_context(
+            channel=msg.channel,
+            chat_id=msg.chat_id,
+            message_id=msg.metadata.get("message_id"),
+        )
+        self.message_tool.start_turn()
+
         initial_messages = self.context.build_messages(
             history=self._history,
             current_message=msg.content,

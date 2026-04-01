@@ -3,6 +3,21 @@
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
+
+
+@dataclass
+class MCPServerConfig:
+    """Configuration for a single MCP server."""
+
+    type: str = ""
+    command: str = ""
+    args: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    url: str = ""
+    headers: dict[str, str] = field(default_factory=dict)
+    enabled_tools: list[str] = field(default_factory=lambda: ["*"])
+    tool_timeout: int = 30
 
 
 @dataclass
@@ -16,6 +31,7 @@ class Config:
     temperature: float = 0.7
     max_iterations: int = 20
     workspace: str = "~/.mybot/workspace"
+    mcp_servers: dict[str, MCPServerConfig] = field(default_factory=dict)
 
     @property
     def workspace_path(self) -> Path:
@@ -35,7 +51,14 @@ def load_config(config_path: Path | None = None) -> Config:
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-            return Config(**{k: v for k, v in data.items() if k in Config.__dataclass_fields__})
+            raw = {k: v for k, v in data.items() if k in Config.__dataclass_fields__}
+            if "mcp_servers" in raw and isinstance(raw["mcp_servers"], dict):
+                raw["mcp_servers"] = {
+                    name: MCPServerConfig(**{k: v for k, v in srv.items() if k in MCPServerConfig.__dataclass_fields__})
+                    for name, srv in raw["mcp_servers"].items()
+                    if isinstance(srv, dict)
+                }
+            return Config(**raw)
         except (json.JSONDecodeError, TypeError) as e:
             print(f"Warning: Failed to load config from {path}: {e}")
     return Config()
