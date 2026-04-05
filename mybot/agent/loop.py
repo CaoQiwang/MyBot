@@ -7,7 +7,8 @@ import json
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from mybot.agent.context import ContextBuilder
+from mybot.agent.context.context_builder import ContextBuilder
+from mybot.agent.context.context_compact import MicroCompact
 from mybot.agent.skills import BUILTIN_SKILLS_DIR
 from mybot.agent.tools.filesystem import EditFileTool, ListDirTool, ReadFileTool, WriteFileTool
 from mybot.agent.tools.message import MessageTool
@@ -17,6 +18,7 @@ from mybot.agent.tools.arxiv import ArxivTool
 from mybot.agent.tools.pdf import PDFReaderTool
 from mybot.agent.tools.github import GitHubRepoTool
 from mybot.agent.tools.web import WebFetchTool, WebSearchTool
+from mybot.agent.hook import AgentHook, AgentHookContext, CompositeHook
 from mybot.bus.events import InboundMessage, OutboundMessage
 from mybot.bus.queue import MessageBus
 from mybot.provider import OpenAIProvider
@@ -42,6 +44,7 @@ class AgentLoop:
         max_iterations: int = 20,
         max_tokens: int = 4096,
         temperature: float = 0.7,
+        hooks: list[AgentHook] | None = None,
     ):
         self.bus = bus
         self.provider = provider
@@ -52,7 +55,9 @@ class AgentLoop:
         self.max_tokens = max_tokens
         self.temperature = temperature
 
+        self.hook: AgentHook = CompositeHook(hooks) if hooks else AgentHook()
         self.context = ContextBuilder(workspace)
+        self.compactor = MicroCompact(recent_rounds=2)
         self.tools = ToolRegistry()
         self._running = False
         self._history: list[dict[str, Any]] = []
@@ -119,6 +124,9 @@ class AgentLoop:
         while iteration < self.max_iterations:
             iteration += 1
 
+            hook_ctx = AgentHookContext(iteration=iteration, messages=messages)
+            await self.hook.before_iteration(hook_ctx)
+
             tool_defs = self.tools.get_definitions()
             response = await self.provider.chat(
                 messages=messages,
@@ -128,13 +136,21 @@ class AgentLoop:
                 temperature=self.temperature,
             )
 
+            hook_ctx.response = response
+            hook_ctx.usage = response.usage
+
             if response.finish_reason == "error":
-                final_content = response.content or "Sorry, I encountered an error."
+                hook_ctx.error = response.content or "Sorry, I encountered an error."
+                final_content = hook_ctx.error
+                await self.hook.after_iteration(hook_ctx)
                 break
 
             if response.has_tool_calls:
                 if on_progress and response.content:
                     await on_progress(response.content)
+
+                hook_ctx.tool_calls = response.tool_calls
+                await self.hook.before_execute_tools(hook_ctx)
 
                 tool_call_dicts = [tc.to_openai_tool_call() for tc in response.tool_calls]
                 messages = self.context.add_assistant_message(
@@ -146,16 +162,30 @@ class AgentLoop:
                     if on_progress:
                         await on_progress(f'{tool_call.name}({args_str})')
                     result = await self.tools.execute(tool_call.name, tool_call.arguments)
+                    hook_ctx.tool_results.append(result)
                     messages = self.context.add_tool_result(
                         messages, tool_call.id, tool_call.name, result,
                     )
             else:
                 messages = self.context.add_assistant_message(messages, response.content)
                 final_content = response.content
+                hook_ctx.final_content = final_content
+                await self.hook.after_iteration(hook_ctx)
+                break
+
+            await self.hook.after_iteration(hook_ctx)
+
+            if hook_ctx.stop_reason:
+                final_content = hook_ctx.final_content or hook_ctx.stop_reason
                 break
 
         if final_content is None and iteration >= self.max_iterations:
             final_content = f"Reached max iterations ({self.max_iterations}) without completing."
+
+        final_content = self.hook.finalize_content(
+            AgentHookContext(iteration=iteration, messages=messages),
+            final_content,
+        )
 
         return final_content, messages
 
@@ -192,8 +222,9 @@ class AgentLoop:
         )
         self.message_tool.start_turn()
 
+        compacted_history, cleared_count = self.compactor.compact(self._history)
         initial_messages = self.context.build_messages(
-            history=self._history,
+            history=compacted_history,
             current_message=msg.content,
         )
 

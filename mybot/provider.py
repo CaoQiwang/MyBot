@@ -34,6 +34,7 @@ class LLMResponse:
     content: str | None
     tool_calls: list[ToolCallRequest] = field(default_factory=list)
     finish_reason: str = "stop"
+    usage: dict[str, int] = field(default_factory=dict)
 
     @property
     def has_tool_calls(self) -> bool:
@@ -92,8 +93,17 @@ class OpenAIProvider:
             )
             for tc in (msg.tool_calls or [])
         ]
+        usage: dict[str, int] = {}
+        if getattr(response, "usage", None):
+            u = response.usage
+            usage = {
+                "prompt_tokens": getattr(u, "prompt_tokens", 0) or 0,
+                "completion_tokens": getattr(u, "completion_tokens", 0) or 0,
+                "total_tokens": getattr(u, "total_tokens", 0) or 0,
+            }
         return LLMResponse(
             content=msg.content,
             tool_calls=tool_calls,
             finish_reason=choice.finish_reason or "stop",
+            usage=usage,
         )

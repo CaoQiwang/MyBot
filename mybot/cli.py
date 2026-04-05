@@ -14,9 +14,17 @@ if sys.platform == "win32":
         except Exception:
             pass
 
+import logging
+
 import typer
 from rich.console import Console
 from rich.markdown import Markdown
+
+logging.basicConfig(
+    level=logging.WARNING,
+    format="%(asctime)s [%(levelname)s] %(name)s - %(message)s",
+    datefmt="%H:%M:%S",
+)
 
 from mybot import __version__
 
@@ -73,6 +81,8 @@ def agent(
     from pathlib import Path
     from mybot.config import load_config, get_config_path
     from mybot.agent.loop import AgentLoop
+    from mybot.agent.hook.timing_hook import IterationTimingHook
+    from mybot.agent.hook.token_usage_hook import TokenUsageHook
     from mybot.bus.queue import MessageBus
     from mybot.provider import OpenAIProvider
 
@@ -89,6 +99,8 @@ def agent(
         api_base=cfg.api_base,
         default_model=cfg.model,
     )
+    timing_hook = IterationTimingHook()
+    token_hook = TokenUsageHook()
     agent_loop = AgentLoop(
         bus=bus,
         provider=provider,
@@ -97,6 +109,7 @@ def agent(
         max_iterations=cfg.max_iterations,
         max_tokens=cfg.max_tokens,
         temperature=cfg.temperature,
+        hooks=[timing_hook, token_hook],
     )
 
     if message:
@@ -113,6 +126,11 @@ def agent(
             console.print()
             body = Markdown(response) if markdown else response
             console.print(body)
+            if timing_hook.durations:
+                console.print()
+                console.print(f"⏱ time_usage:\n{timing_hook.summary()}")
+            if token_hook.records:
+                console.print(f"📊 token_usage:\n{token_hook.summary()}")
 
         asyncio.run(run_once())
     else:
@@ -177,6 +195,12 @@ def agent(
                             console.print()
                             body = Markdown(turn_response[0]) if markdown else turn_response[0]
                             console.print(body)
+                            if timing_hook.durations:
+                                console.print(f"⏱ time_usage:\n{timing_hook.summary()}")
+                                timing_hook.durations.clear()
+                            if token_hook.records:
+                                console.print(f"📊 token_usage:\n{token_hook.summary()}")
+                                token_hook.records.clear()
                             console.print()
 
                     except (KeyboardInterrupt, EOFError):
