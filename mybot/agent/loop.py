@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from mybot.agent.context.context_builder import ContextBuilder
-from mybot.agent.context.context_compact import MicroCompact
+from mybot.agent.context.microCompact import MicroCompact
+from mybot.agent.context.sessionMemoryCompact import SessionMemoryCompact
 from mybot.agent.skills import BUILTIN_SKILLS_DIR
 from mybot.agent.tools.filesystem import EditFileTool, ListDirTool, ReadFileTool, WriteFileTool
 from mybot.agent.tools.message import MessageTool
@@ -58,6 +59,7 @@ class AgentLoop:
         self.hook: AgentHook = CompositeHook(hooks) if hooks else AgentHook()
         self.context = ContextBuilder(workspace)
         self.compactor = MicroCompact(recent_rounds=2)
+        self.session_memory = SessionMemoryCompact(provider, workspace, model=model)
         self.tools = ToolRegistry()
         self._running = False
         self._history: list[dict[str, Any]] = []
@@ -223,9 +225,13 @@ class AgentLoop:
         self.message_tool.start_turn()
 
         compacted_history, cleared_count = self.compactor.compact(self._history)
+        memory_block, memory_collected = self.session_memory.get_memory_block()
+        if memory_collected:
+            await self.hook.on_memory_extract(started=False, memory=memory_block)
         initial_messages = self.context.build_messages(
             history=compacted_history,
             current_message=msg.content,
+            session_memory=memory_block,
         )
 
         async def _bus_progress(content: str, **kwargs) -> None:
@@ -241,6 +247,11 @@ class AgentLoop:
         # Save new turn to in-memory history (skip system prompt)
         for m in all_msgs[1 + len(self._history):]:
             self._history.append(m)
+
+        # Trigger async memory extraction (non-blocking)
+        extraction_started = self.session_memory.maybe_extract(self._history)
+        if extraction_started:
+            await self.hook.on_memory_extract(started=True)
 
         return OutboundMessage(
             channel=msg.channel, chat_id=msg.chat_id,

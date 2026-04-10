@@ -16,9 +16,18 @@ class ContextBuilder:
         self.workspace = workspace
         self.skills = SkillsLoader(workspace)
 
-    def build_system_prompt(self) -> str:
-        """Build the system prompt from identity, skills, etc."""
+    def build_system_prompt(self, *, session_memory: str = "") -> str:
+        """Build the system prompt from identity, skills, memory, etc."""
         parts = [self._get_identity()]
+
+        # Session memory: injected from async background extraction
+        if session_memory:
+            parts.append(
+                "# Session Memory\n\n"
+                "The following is a summary of the current conversation so far. "
+                "Use it to maintain continuity.\n\n"
+                + session_memory
+            )
 
         # Always-on skills: injected directly into the system prompt
         always_skills = self.skills.get_always_skills()
@@ -66,10 +75,12 @@ Current Time: {now} ({tz})
         self,
         history: list[dict[str, Any]],
         current_message: str,
+        *,
+        session_memory: str = "",
     ) -> list[dict[str, Any]]:
         """Build the complete message list for an LLM call."""
         return [
-            {"role": "system", "content": self.build_system_prompt()},
+            {"role": "system", "content": self.build_system_prompt(session_memory=session_memory)},
             *history,
             {"role": "user", "content": current_message},
         ]

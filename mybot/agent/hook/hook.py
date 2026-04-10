@@ -48,6 +48,15 @@ class AgentHook:
     async def after_iteration(self, context: AgentHookContext) -> None:
         pass
 
+    async def on_memory_extract(self, *, started: bool, memory: str = "") -> None:
+        """Called when session memory extraction starts or completes.
+
+        Args:
+            started: True when extraction is kicked off, False when result is collected.
+            memory: The new memory summary (only meaningful when ``started=False``).
+        """
+        pass
+
     def finalize_content(self, context: AgentHookContext, content: str | None) -> str | None:
         return content
 
@@ -102,6 +111,13 @@ class CompositeHook(AgentHook):
                 await h.after_iteration(context)
             except Exception:
                 logger.exception("AgentHook.after_iteration error in %s", type(h).__name__)
+
+    async def on_memory_extract(self, *, started: bool, memory: str = "") -> None:
+        for h in self._hooks:
+            try:
+                await h.on_memory_extract(started=started, memory=memory)
+            except Exception:
+                logger.exception("AgentHook.on_memory_extract error in %s", type(h).__name__)
 
     def finalize_content(self, context: AgentHookContext, content: str | None) -> str | None:
         for h in self._hooks:
